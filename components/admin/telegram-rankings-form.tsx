@@ -6,14 +6,11 @@ import { useState, useTransition } from "react";
 import { toast } from "@/components/admin/admin-toast";
 import { routing, type Locale } from "@/i18n/routing";
 import { adminTextareaClass } from "@/lib/admin/fields";
+import { postAdminMedia } from "@/lib/admin/post-media";
 import {
-  finalizeTelegramRankingsMediaUpload,
-  prepareTelegramRankingsMediaUpload,
   updateTelegramRankings,
   type TelegramRankingsUploadError,
 } from "@/lib/admin/telegram-rankings";
-import { createClient } from "@/lib/supabase/client";
-import { TELEGRAM_MEDIA_BUCKET } from "@/lib/supabase/storage";
 import {
   TELEGRAM_RANKINGS_INTRO_MAX,
   type TelegramRankingsBanner,
@@ -55,7 +52,10 @@ export function TelegramRankingsForm({
     }));
   }
 
-  function uploadErrorMessage(error: TelegramRankingsUploadError, mime: string) {
+  function uploadErrorMessage(
+    error: TelegramRankingsUploadError,
+    mime: string,
+  ) {
     if (error === "tooLarge") {
       return TELEGRAM_WELCOME_MEDIA_MIME[
         mime as keyof typeof TELEGRAM_WELCOME_MEDIA_MIME
@@ -79,33 +79,20 @@ export function TelegramRankingsForm({
     setUploading(true);
     startTransition(async () => {
       try {
-        const prepared = await prepareTelegramRankingsMediaUpload({
+        const finalized = await postAdminMedia({
+          purpose: "rankings",
           locale,
-          mime: file.type,
-          size: file.size,
+          file,
         });
-        if (!prepared.ok) {
-          toast.error(uploadErrorMessage(prepared.error, file.type));
-          return;
-        }
-
-        const { error: storageError } = await createClient()
-          .storage.from(TELEGRAM_MEDIA_BUCKET)
-          .uploadToSignedUrl(prepared.path, prepared.token, file, {
-            contentType: file.type,
-            cacheControl: "3600",
-          });
-        if (storageError) {
-          toast.error(t("telegramRankings.errors.uploadFailed"));
-          return;
-        }
-
-        const finalized = await finalizeTelegramRankingsMediaUpload({
-          locale,
-          path: prepared.path,
-        });
-        if (!finalized.ok) {
-          toast.error(uploadErrorMessage(finalized.error, file.type));
+        if (!finalized.ok || !finalized.mediaType) {
+          toast.error(
+            uploadErrorMessage(
+              (finalized.ok
+                ? "uploadFailed"
+                : finalized.error) as TelegramRankingsUploadError,
+              file.type,
+            ),
+          );
           return;
         }
         update(locale, {
@@ -249,7 +236,9 @@ export function TelegramRankingsForm({
           <span className={labelClass}>{t("telegramRankings.intro")}</span>
           <textarea
             value={draft.introText}
-            onChange={(event) => update(active, { introText: event.target.value })}
+            onChange={(event) =>
+              update(active, { introText: event.target.value })
+            }
             className={`${adminTextareaClass} min-h-24`}
             maxLength={TELEGRAM_RANKINGS_INTRO_MAX}
             rows={3}

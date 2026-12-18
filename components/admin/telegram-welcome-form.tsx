@@ -6,14 +6,11 @@ import { useState, useTransition } from "react";
 import { toast } from "@/components/admin/admin-toast";
 import { routing, type Locale } from "@/i18n/routing";
 import { adminInputClass, adminTextareaClass } from "@/lib/admin/fields";
+import { postAdminMedia } from "@/lib/admin/post-media";
 import {
-  finalizeTelegramMediaUpload,
-  prepareTelegramMediaUpload,
   updateTelegramWelcome,
   type TelegramMediaUploadError,
 } from "@/lib/admin/telegram-welcome";
-import { createClient } from "@/lib/supabase/client";
-import { TELEGRAM_MEDIA_BUCKET } from "@/lib/supabase/storage";
 import {
   TELEGRAM_WELCOME_BUTTON_LABEL_MAX,
   TELEGRAM_WELCOME_CAPTION_MAX,
@@ -58,9 +55,19 @@ const labelClass =
 const linkClass =
   "text-text/55 hover:text-accent text-xs tracking-wide uppercase disabled:opacity-40";
 
-const SAMPLE_USER = { firstName: "Alex", lastName: "Chen", username: "alexchen" };
+const SAMPLE_USER = {
+  firstName: "Alex",
+  lastName: "Chen",
+  username: "alexchen",
+};
 
-function PlaceholderPreview({ template, max }: { template: string; max: number }) {
+function PlaceholderPreview({
+  template,
+  max,
+}: {
+  template: string;
+  max: number;
+}) {
   const t = useTranslations("Admin.telegramWelcome");
   return (
     <div className="space-y-2">
@@ -142,33 +149,20 @@ export function TelegramWelcomeForm({
     setUploading(true);
     startTransition(async () => {
       try {
-        const prepared = await prepareTelegramMediaUpload({
+        const finalized = await postAdminMedia({
+          purpose: "welcome",
           locale,
-          mime: file.type,
-          size: file.size,
+          file,
         });
-        if (!prepared.ok) {
-          toast.error(uploadErrorMessage(prepared.error, file.type));
-          return;
-        }
-
-        const { error: storageError } = await createClient()
-          .storage.from(TELEGRAM_MEDIA_BUCKET)
-          .uploadToSignedUrl(prepared.path, prepared.token, file, {
-            contentType: file.type,
-            cacheControl: "3600",
-          });
-        if (storageError) {
-          toast.error(t("telegramWelcome.errors.uploadFailed"));
-          return;
-        }
-
-        const finalized = await finalizeTelegramMediaUpload({
-          locale,
-          path: prepared.path,
-        });
-        if (!finalized.ok) {
-          toast.error(uploadErrorMessage(finalized.error, file.type));
+        if (!finalized.ok || !finalized.mediaType) {
+          toast.error(
+            uploadErrorMessage(
+              (finalized.ok
+                ? "uploadFailed"
+                : finalized.error) as TelegramMediaUploadError,
+              file.type,
+            ),
+          );
           return;
         }
         update(locale, {

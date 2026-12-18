@@ -16,7 +16,7 @@ for (const key of ["DATABASE_URL", "DIRECT_URL"] as const) {
   }
 }
 
-process.env["NODE_ENV"] = "test";
+(process.env as unknown as Record<string, string>).NODE_ENV = "test";
 process.env.DATABASE_URL = LOCAL_URL;
 process.env.DIRECT_URL = LOCAL_URL;
 process.env.BETTER_AUTH_SECRET =

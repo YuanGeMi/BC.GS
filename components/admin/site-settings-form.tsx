@@ -11,7 +11,7 @@ import { adminInputClass } from "@/lib/admin/fields";
 import { FOOTER_TAGLINE_MAX_LENGTH } from "@/lib/admin/static-page-input";
 import type { FooterTaglines } from "@/lib/site";
 import { routing } from "@/i18n/routing";
-import type { SiteAssetKind } from "@/lib/supabase/storage";
+import type { SiteAssetKind } from "@/lib/media";
 
 export function SiteSettingsForm({
   siteName: initialSiteName,

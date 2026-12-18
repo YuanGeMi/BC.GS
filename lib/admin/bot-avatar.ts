@@ -1,6 +1,5 @@
 "use server";
 
-import { randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
 
 import { routing } from "@/i18n/routing";
@@ -9,14 +8,16 @@ import {
   type SetProfilePhotoFailure,
 } from "@/lib/admin/telegram-bot-avatar";
 import { requireAdmin, requireVerifiedAdmin } from "@/lib/auth/require-admin";
-import { prisma } from "@/lib/prisma";
-import { SITE_SETTING_KEYS } from "@/lib/site";
-import { createServiceClient } from "@/lib/supabase/admin";
-import { getSupabasePublicEnv } from "@/lib/supabase/env";
 import {
   TELEGRAM_BOT_AVATAR_FOLDER,
   TELEGRAM_MEDIA_BUCKET,
-} from "@/lib/supabase/storage";
+  listMediaNames,
+  mediaPublicPrefix,
+  readMediaFile,
+  removeMediaFiles,
+} from "@/lib/media";
+import { prisma } from "@/lib/prisma";
+import { SITE_SETTING_KEYS } from "@/lib/site";
 import {
   BOT_AVATAR_MAX_BYTES,
   botAvatarDimensionsOk,
@@ -38,10 +39,6 @@ export type BotAvatarSettings = {
   tokenConfigured: boolean;
 };
 
-export type PrepareBotAvatarResult =
-  | { ok: true; path: string; token: string }
-  | { ok: false; error: BotAvatarError };
-
 export type ApplyBotAvatarResult =
   | { ok: true; url: string }
   | { ok: false; error: BotAvatarError; retryAfter?: number };
@@ -54,8 +51,7 @@ function botToken(): string | null {
 }
 
 function avatarPublicUrlPrefix() {
-  const origin = new URL(getSupabasePublicEnv().url).origin;
-  return `${origin}/storage/v1/object/public/${TELEGRAM_MEDIA_BUCKET}/${TELEGRAM_BOT_AVATAR_FOLDER}/`;
+  return mediaPublicPrefix(TELEGRAM_MEDIA_BUCKET, TELEGRAM_BOT_AVATAR_FOLDER);
 }
 
 function fileNameFromPath(path: unknown): string | null {
@@ -86,36 +82,10 @@ export async function getBotAvatarSettings(): Promise<BotAvatarSettings> {
   };
 }
 
-/** Step 1: a one-time signed upload link for `avatar/<random>.jpg`. */
-export async function prepareBotAvatarUpload(input: {
-  size: unknown;
-}): Promise<PrepareBotAvatarResult> {
-  await requireVerifiedAdmin();
-  if (!botToken()) return { ok: false, error: "notConfigured" };
-  if (
-    typeof input.size !== "number" ||
-    input.size < 1 ||
-    input.size > BOT_AVATAR_MAX_BYTES
-  ) {
-    return { ok: false, error: "tooLarge" };
-  }
-
-  const name = `${Date.now().toString(36)}${randomBytes(6).toString("hex")}.jpg`;
-  const path = `${TELEGRAM_BOT_AVATAR_FOLDER}/${name}`;
-  const { data, error } = await createServiceClient()
-    .storage.from(TELEGRAM_MEDIA_BUCKET)
-    .createSignedUploadUrl(path);
-  if (error || !data) {
-    console.error("[prepareBotAvatarUpload]", error?.message);
-    return { ok: false, error: "uploadFailed" };
-  }
-  return { ok: true, path, token: data.token };
-}
-
 /**
- * Step 2: check the stored file's real bytes, send it to Telegram, and only on
- * success save its URL and delete older pictures. Any failure deletes the new
- * file and leaves the saved URL as it was.
+ * Check the file on disk, send it to Telegram, and only on success save its
+ * URL and delete older pictures. Any failure deletes the new file and leaves
+ * the saved URL as it was.
  */
 export async function applyBotAvatar(input: {
   path: unknown;
@@ -124,10 +94,12 @@ export async function applyBotAvatar(input: {
   const name = fileNameFromPath(input.path);
   if (!name) return { ok: false, error: "uploadFailed" };
   const path = `${TELEGRAM_BOT_AVATAR_FOLDER}/${name}`;
-  const bucket = createServiceClient().storage.from(TELEGRAM_MEDIA_BUCKET);
   const discard = async () => {
-    const { error } = await bucket.remove([path]);
-    if (error) console.error("[applyBotAvatar] cleanup", error.message);
+    try {
+      await removeMediaFiles(TELEGRAM_MEDIA_BUCKET, [path]);
+    } catch (error) {
+      console.error("[applyBotAvatar] cleanup", error);
+    }
   };
 
   const token = botToken();
@@ -136,19 +108,17 @@ export async function applyBotAvatar(input: {
     return { ok: false, error: "notConfigured" };
   }
 
-  const { data: blob, error: downloadError } = await bucket.download(path);
-  if (downloadError || !blob) {
-    console.error(
-      "[applyBotAvatar] download",
-      downloadError?.message ?? "missing",
-    );
+  let bytes: Buffer;
+  try {
+    bytes = await readMediaFile(TELEGRAM_MEDIA_BUCKET, path);
+  } catch (error) {
+    console.error("[applyBotAvatar] read", error);
     return { ok: false, error: "uploadFailed" };
   }
-  if (blob.size < 1 || blob.size > BOT_AVATAR_MAX_BYTES) {
+  if (bytes.length < 1 || bytes.length > BOT_AVATAR_MAX_BYTES) {
     await discard();
     return { ok: false, error: "tooLarge" };
   }
-  const bytes = new Uint8Array(await blob.arrayBuffer());
   if (sniffImageType(bytes) !== "jpeg") {
     await discard();
     return { ok: false, error: "invalidType" };
@@ -179,21 +149,17 @@ export async function applyBotAvatar(input: {
     update: { value: url },
   });
 
-  const { data: files, error: listError } = await bucket.list(
-    TELEGRAM_BOT_AVATAR_FOLDER,
-    { limit: 100 },
-  );
-  if (listError) {
-    console.error("[applyBotAvatar] list", listError.message);
-  } else {
-    const stale = (files ?? [])
-      .map((file) => file.name)
+  try {
+    const files = await listMediaNames(
+      TELEGRAM_MEDIA_BUCKET,
+      TELEGRAM_BOT_AVATAR_FOLDER,
+    );
+    const stale = files
       .filter((file) => file !== name && FILE_NAME_PATTERN.test(file))
       .map((file) => `${TELEGRAM_BOT_AVATAR_FOLDER}/${file}`);
-    if (stale.length) {
-      const { error } = await bucket.remove(stale);
-      if (error) console.error("[applyBotAvatar] cleanup", error.message);
-    }
+    if (stale.length) await removeMediaFiles(TELEGRAM_MEDIA_BUCKET, stale);
+  } catch (error) {
+    console.error("[applyBotAvatar] cleanup", error);
   }
 
   for (const locale of routing.locales) {
