@@ -11,6 +11,7 @@ services:
     env_file: .env
     environment:
       MEDIA_DIR: /app/media
+      APP_VERSION: ${APP_VERSION:-}
     ports:
       - "127.0.0.1:3200:3000"
     restart: unless-stopped

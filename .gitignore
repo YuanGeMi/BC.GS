@@ -34,6 +34,10 @@ yarn-error.log*
 .env*
 !.env.example
 
+# Server-only. CI deploy logs, and the compose override that pins the VPS network.
+.deploy-state/
+docker-compose.override.yml
+
 # vercel
 .vercel
 

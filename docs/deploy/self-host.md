@@ -10,7 +10,7 @@ The `web` service runs Next.js on Ubuntu and publishes container port 3000 at `1
 4. Run `docker compose up -d --wait web`. Compose supplies runtime settings from `.env` and mounts named volumes at `/app/.next/cache` and `/app/media`.
 5. Run `curl -fsS http://127.0.0.1:3200/api/health`. Expect HTTP 200 with `ok: true` and the configured version, or `"unknown"` if no version was set. This checks the web process and is independent of database availability.
 
-Changes to `NEXT_PUBLIC_*`, `MEDIA_PUBLIC_BASE`, or `BETTER_AUTH_SECRET` need a rebuild and container recreation. Runtime-only changes, including the SMTP settings, need container recreation. The web build and startup do not apply migrations. `DIRECT_URL` is for separately managed migration tooling.
+Changes to `NEXT_PUBLIC_*`, `MEDIA_PUBLIC_BASE`, or `BETTER_AUTH_SECRET` need a rebuild and container recreation. Runtime-only changes, including the SMTP settings, need container recreation. The web process does not apply migrations. CI runs `prisma migrate deploy` before it switches the container. `DIRECT_URL` is the direct Postgres URL that migration uses.
 
 If you switch the database used for prerendering, run `docker compose build --no-cache web` to force fresh reads. BuildKit does not invalidate cached steps when a secret value changes. [Docker build cache invalidation](https://docs.docker.com/build/cache/invalidation/#build-secrets)
 
@@ -77,3 +77,33 @@ location / {
 `/media/` is a file alias, so Nginx answers Range requests for video and GIF. Do not set `max_ranges 0`. The 21m limit covers the admin upload route (files up to 20 MiB). The rest of the site stays at 4m.
 
 Keep the public hostname in both host headers for auth redirects and Server Actions. Respect the app's cache headers in Cloudflare, including `no-store` for the health endpoint. Check the proxy configuration with `nginx -t` before reloading. [Nginx proxy headers](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header) · [Next.js self-hosting](https://nextjs.org/docs/app/guides/self-hosting)
+
+## CI deploy
+
+Pushes to `main`, and a manual run of the Deploy workflow on `main`, SSH to the VPS and run one forced command: `deploy <40-hex sha>`. The key cannot open a shell. The script on the server is `scripts/deploy-ci.sh`. It fetches `origin/main` (that remote uses the SSH alias `github-bcgs-web`), checks out that commit detached, and leaves `docker-compose.override.yml` and `.env` in place. It checks free disk and that Postgres accepts a TCP connection, builds the image with `APP_VERSION` set to the 12-character sha, runs `prisma migrate deploy` in a one-off builder container, then recreates `web`. If the build or the migration fails, the running container is not replaced. If the new container does not become healthy or `http://127.0.0.1:3200/api/health` does not report that version, the previous image is started again. Logs stay in `/opt/bcgs/.deploy-state/`. The script never prints `DATABASE_URL`, `DIRECT_URL`, or `BETTER_AUTH_SECRET`.
+
+Put this commit on the server once by hand before the first Actions deploy, so `authorized_keys` points at a script that is already there. `origin` must already fetch through `github-bcgs-web`. The deploy user must be allowed to run Docker. Create `/var/lib/bcgs/media` before the first start, as in the build steps above. Keep `docker-compose.override.yml` to the fixed network. Compose merges it with `docker-compose.yml`; replacing the `web` environment block would drop `APP_VERSION`.
+
+On an operator machine:
+
+```sh
+ssh-keygen -t ed25519 -f bcgs-deploy -C bcgs-deploy
+```
+
+Append the public key to the deploy user's `authorized_keys` as one line:
+
+```
+command="/opt/bcgs/scripts/deploy-ci.sh",restrict,no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA… bcgs-deploy
+```
+
+`AAAA…` is the key from `bcgs-deploy.pub`. Record the server host key once (`ssh-keyscan -p <port> <host>`, the `ssh-ed25519` line) and store it as a secret. Do not run `ssh-keyscan` from the workflow. Put the private key in GitHub, then delete the local private file or keep it offline.
+
+Add these as environment secrets on the GitHub `production` environment (names only):
+
+- `DEPLOY_HOST`
+- `DEPLOY_PORT`
+- `DEPLOY_USER`
+- `DEPLOY_SSH_KEY`
+- `DEPLOY_KNOWN_HOSTS`
+
+The public `https://www.bc.gs/api/health` check in Actions is a separate step with `continue-on-error`. It stays non-blocking until DNS points at this VPS. The deploy itself waits on `http://127.0.0.1:3200/api/health`.
