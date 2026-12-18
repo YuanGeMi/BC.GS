@@ -2,7 +2,7 @@ import { createClient } from "@supabase/supabase-js";
 
 import { getSupabasePublicEnv } from "@/lib/supabase/env";
 
-/** Service-role client for Auth Admin API (app_metadata, etc.). Server only. */
+/** Service-role client for Storage. Server only. */
 export function createServiceClient() {
   const { url } = getSupabasePublicEnv();
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;

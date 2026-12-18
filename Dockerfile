@@ -15,7 +15,10 @@ ARG NEXT_PUBLIC_SUPABASE_URL
 ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
 ARG NEXT_PUBLIC_SITE_URL
 RUN --mount=type=secret,id=database_url,required=true \
-    DATABASE_URL="$(cat /run/secrets/database_url)" npm run build
+    --mount=type=secret,id=better_auth_secret,required=true \
+    DATABASE_URL="$(cat /run/secrets/database_url)" \
+    BETTER_AUTH_SECRET="$(cat /run/secrets/better_auth_secret)" \
+    npm run build
 
 FROM base AS runtime
 ENV NODE_ENV=production \
@@ -25,6 +28,7 @@ ENV NODE_ENV=production \
 COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
+COPY --from=build --chown=node:node /app/emails ./emails
 RUN mkdir -p .next/cache && chown node:node .next/cache
 
 USER node

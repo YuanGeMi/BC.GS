@@ -10,7 +10,6 @@ import {
   type SubmitReviewState,
   type WriteReviewGate,
 } from "@/lib/reviews/actions";
-import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 
 type WriteReviewProps = {
@@ -74,16 +73,16 @@ export function WriteReview({ casinoId, casinoSlug }: WriteReviewProps) {
 
     void refreshGate();
 
-    const supabase = createClient();
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(() => {
-      void refreshGate();
-    });
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refreshGate();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
 
     return () => {
       cancelled = true;
-      subscription.unsubscribe();
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
     };
   }, [casinoId]);
 

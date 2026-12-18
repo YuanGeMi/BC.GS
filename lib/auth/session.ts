@@ -1,97 +1,46 @@
+import { headers } from "next/headers";
 import { cache } from "react";
-import type { User } from "@supabase/supabase-js";
 
-import { adminPerfStart } from "@/lib/admin/perf-log";
-import { parseAuthRole } from "@/lib/auth/role-claim";
+import { auth } from "@/lib/auth/auth";
 import { UserRole } from "@/lib/db-enums";
-import { createClient } from "@/lib/supabase/server";
+import { prisma } from "@/lib/prisma";
 
-/** Minimal identity from a verified JWT (getClaims). */
 export type AuthIdentity = {
   id: string;
-  email?: string | null;
+  email: string | null;
+  displayName: string | null;
   role: UserRole | null;
-  user_metadata?: Record<string, unknown>;
-  app_metadata?: Record<string, unknown>;
 };
 
-function metadataObject(
-  value: unknown,
-): Record<string, unknown> {
-  return value && typeof value === "object"
-    ? (value as Record<string, unknown>)
-    : {};
+function roleOf(value: string | null | undefined): UserRole | null {
+  if (value === UserRole.admin || value === UserRole.user) return value;
+  return null;
 }
 
-function identityFromClaims(claims: {
-  sub: string;
-  email?: unknown;
-  user_metadata?: unknown;
-  app_metadata?: unknown;
-}): AuthIdentity {
-  const app_metadata = metadataObject(claims.app_metadata);
-  const email = typeof claims.email === "string" ? claims.email : null;
+async function readAuthUser(): Promise<AuthIdentity | null> {
+  const session = await auth.api.getSession({
+    headers: await headers(),
+  });
+  if (!session) return null;
+
+  const profile = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { id: true, email: true, displayName: true, role: true },
+  });
+  if (!profile) return null;
+
   return {
-    id: claims.sub,
-    email,
-    role: parseAuthRole(app_metadata),
-    user_metadata: metadataObject(claims.user_metadata),
-    app_metadata,
+    id: profile.id,
+    email: profile.email,
+    displayName: profile.displayName,
+    role: roleOf(profile.role),
   };
 }
 
-/**
- * Per-request identity via local JWT verification (getClaims).
- * Avoids a second Auth-server round trip after middleware cookie refresh.
- */
-export const getAuthUser = cache(async (): Promise<AuthIdentity | null> => {
-  const perf = adminPerfStart("getAuthUser.getClaims");
-  const supabase = await createClient();
-  perf.mark("createClient");
-  const { data, error } = await supabase.auth.getClaims();
-  if (error || !data?.claims?.sub) {
-    perf.end(error ? `error=${error.message}` : "no-sub");
-    return null;
-  }
+/** Per-request identity. Role comes from the User row, not a cookie claim. */
+export const getAuthUser = cache(readAuthUser);
 
-  const identity = identityFromClaims(
-    data.claims as {
-      sub: string;
-      email?: unknown;
-      user_metadata?: unknown;
-      app_metadata?: unknown;
-    },
-  );
-  perf.end(`ok role=${identity.role ?? "none"}`);
-  return identity;
-});
-
-/**
- * Live Auth-server check. Use for sensitive mutations (role changes, deletes,
- * moderation) where JWT-only validation is not enough.
- */
-export async function getVerifiedAuthUser(): Promise<AuthIdentity | null> {
-  const perf = adminPerfStart("getVerifiedAuthUser.getUser");
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    perf.end("null");
-    return null;
-  }
-  const identity = identityFromUser(user);
-  perf.end(`ok role=${identity.role ?? "none"}`);
-  return identity;
-}
-
-export function identityFromUser(user: User): AuthIdentity {
-  const app_metadata = metadataObject(user.app_metadata);
-  return {
-    id: user.id,
-    email: user.email ?? null,
-    role: parseAuthRole(app_metadata),
-    user_metadata: metadataObject(user.user_metadata),
-    app_metadata,
-  };
+/** Uncached read for privilege changes in the same request. */
+export function getVerifiedAuthUser() {
+  return readAuthUser();
 }

@@ -1,27 +1,54 @@
-export function mapSupabaseAuthError(error: {
-  code?: string;
-  message?: string;
-}) {
-  switch (error.code) {
-    case "invalid_credentials":
+export type AuthErrorCode =
+  | "invalidEmail"
+  | "invalidName"
+  | "passwordTooShort"
+  | "passwordMismatch"
+  | "signupFailed"
+  | "invalidCredentials"
+  | "emailNotConfirmed"
+  | "callbackFailed"
+  | "rateLimited"
+  | "samePassword"
+  | "resetExpired"
+  | "generic";
+
+function errorCode(error: unknown) {
+  if (!error || typeof error !== "object") return "";
+  const body =
+    "body" in error
+      ? (error as { body?: { code?: unknown } }).body
+      : undefined;
+  return typeof body?.code === "string" ? body.code : "";
+}
+
+function errorStatus(error: unknown) {
+  if (!error || typeof error !== "object" || !("status" in error)) return 0;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "number" ? status : 0;
+}
+
+export function mapAuthError(error: unknown): AuthErrorCode {
+  if (errorStatus(error) === 429) return "rateLimited";
+
+  switch (errorCode(error)) {
+    case "INVALID_EMAIL_OR_PASSWORD":
+    case "INVALID_EMAIL":
+    case "INVALID_USER":
       return "invalidCredentials";
-    case "email_not_confirmed":
+    case "EMAIL_NOT_VERIFIED":
       return "emailNotConfirmed";
-    case "user_already_exists":
+    case "USER_ALREADY_EXISTS":
+    case "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL":
       return "signupFailed";
-    case "weak_password":
+    case "PASSWORD_TOO_SHORT":
+    case "PASSWORD_TOO_LONG":
       return "passwordTooShort";
-    case "over_email_send_rate_limit":
+    case "INVALID_TOKEN":
+    case "TOKEN_EXPIRED":
+      return "resetExpired";
+    case "TOO_MANY_REQUESTS":
       return "rateLimited";
-    case "same_password":
-      return "samePassword";
+    default:
+      return "generic";
   }
-
-  const message = (error.message ?? "").toLowerCase();
-  if (message.includes("email not confirmed")) return "emailNotConfirmed";
-  if (message.includes("invalid login")) return "invalidCredentials";
-  if (message.includes("already registered")) return "signupFailed";
-  if (message.includes("rate limit")) return "rateLimited";
-
-  return "generic";
 }

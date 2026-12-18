@@ -4,7 +4,6 @@ import { cache } from "react";
 
 import { adminPerfStart } from "@/lib/admin/perf-log";
 import { localeFromPath } from "@/lib/auth/paths";
-import { ensureUserProfile } from "@/lib/auth/profile";
 import {
   getAuthUser,
   getVerifiedAuthUser,
@@ -42,80 +41,15 @@ async function adminGateContext() {
   return { returnPath, locale };
 }
 
-/**
- * Desk reads: trust JWT `app_metadata.role` when present (local, no DB).
- * Falls back to Prisma for sessions that have not refreshed the claim yet.
- * Claim sync + cookie refresh happens on login or via alignSessionRoleClaim
- * (Server Action) — not here (RSC cannot persist refreshed cookies).
- */
-async function resolveAdminFromClaims(
-  authUser: AuthIdentity | null,
-): Promise<AdminSession> {
-  const perf = adminPerfStart("resolveAdmin.claims");
-  const { returnPath, locale } = await adminGateContext();
-  perf.mark("headers");
-
-  if (!authUser) {
-    perf.end("redirect-login");
-    redirect(`/${locale}/login?next=${encodeURIComponent(returnPath)}`);
-  }
-
-  if (authUser.role === UserRole.admin) {
-    const email = authUser.email?.trim();
-    if (!email) {
-      perf.end("no-email");
-      notFound();
-    }
-    perf.end("jwt-admin");
-    return {
-      id: authUser.id,
-      email,
-      displayName: null,
-    };
-  }
-
-  perf.mark("fallback-db");
-  return resolveAdminFromDb(authUser, perf);
-}
-
-/**
- * Destructive / privilege paths: always confirm role in Postgres so demotion
- * takes effect even if the JWT still says admin.
- */
-async function resolveAdminFromDb(
-  authUser: AuthIdentity | null,
-  parentPerf?: ReturnType<typeof adminPerfStart>,
-): Promise<AdminSession> {
-  const perf = parentPerf ?? adminPerfStart("resolveAdmin.db");
-  const { returnPath, locale } = await adminGateContext();
-
-  if (!authUser) {
-    perf.end("redirect-login");
-    redirect(`/${locale}/login?next=${encodeURIComponent(returnPath)}`);
-  }
-
-  let profile = await prisma.user.findUnique({
-    where: { id: authUser.id },
+/** Desk access from the User row. Null when the account is missing or not an admin. */
+export async function adminForUserId(
+  userId: string,
+): Promise<AdminSession | null> {
+  const profile = await prisma.user.findUnique({
+    where: { id: userId },
     select: { id: true, email: true, displayName: true, role: true },
   });
-  perf.mark("user.findUnique");
-
-  if (!profile) {
-    await ensureUserProfile(authUser);
-    perf.mark("ensureUserProfile");
-    profile = await prisma.user.findUnique({
-      where: { id: authUser.id },
-      select: { id: true, email: true, displayName: true, role: true },
-    });
-    perf.mark("user.findUnique.retry");
-  }
-
-  if (!profile || profile.role !== UserRole.admin) {
-    perf.end("not-admin");
-    notFound();
-  }
-
-  perf.end(`role=${profile.role}`);
+  if (!profile || profile.role !== UserRole.admin) return null;
   return {
     id: profile.id,
     email: profile.email,
@@ -123,22 +57,36 @@ async function resolveAdminFromDb(
   };
 }
 
-/** Per-request memo — JWT role claim when set; otherwise one Prisma lookup. */
+async function resolveAdmin(
+  authUser: AuthIdentity | null,
+): Promise<AdminSession> {
+  const { returnPath, locale } = await adminGateContext();
+
+  if (!authUser) {
+    redirect(`/${locale}/login?next=${encodeURIComponent(returnPath)}`);
+  }
+
+  const admin = await adminForUserId(authUser.id);
+  if (!admin) notFound();
+  return admin;
+}
+
+/** Per-request memo. Role is the User row, re-read from Postgres. */
 export const requireAdmin = cache(async (): Promise<AdminSession> => {
   const perf = adminPerfStart("requireAdmin");
   const user = await getAuthUser();
   perf.mark("getAuthUser");
-  const session = await resolveAdminFromClaims(user);
+  const session = await resolveAdmin(user);
   perf.end();
   return session;
 });
 
-/** Live Auth + DB role check for destructive / privilege-changing Server Actions. */
+/** Fresh session and User.role read for destructive Server Actions. */
 export async function requireVerifiedAdmin(): Promise<AdminSession> {
   const perf = adminPerfStart("requireVerifiedAdmin");
   const user = await getVerifiedAuthUser();
   perf.mark("getVerifiedAuthUser");
-  const session = await resolveAdminFromDb(user);
+  const session = await resolveAdmin(user);
   perf.end();
   return session;
 }

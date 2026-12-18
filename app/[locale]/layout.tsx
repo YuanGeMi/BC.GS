@@ -9,7 +9,6 @@ import { Inter, Newsreader } from "next/font/google";
 import { notFound } from "next/navigation";
 
 import { AuthSessionProvider } from "@/components/auth/auth-session-provider";
-import { PasswordRecoveryListener } from "@/components/auth/password-recovery-listener";
 import { routing } from "@/i18n/routing";
 import { siteMetadataBase } from "@/lib/seo";
 import { getSiteConfig } from "@/lib/site";
@@ -113,7 +112,6 @@ export default async function LocaleLayout({ children, params }: Props) {
       <body className="bg-background text-text flex min-h-full min-w-0 flex-col font-sans antialiased">
         <NextIntlClientProvider messages={messages}>
           <AuthSessionProvider>
-            <PasswordRecoveryListener />
             <div className="flex min-h-full min-w-0 flex-1 flex-col">{children}</div>
           </AuthSessionProvider>
         </NextIntlClientProvider>

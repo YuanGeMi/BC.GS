@@ -2,7 +2,6 @@
 
 import { Prisma } from "@prisma/client";
 
-import { ensureUserProfile } from "@/lib/auth/profile";
 import { getAuthUser } from "@/lib/auth/session";
 import { ReviewStatus, publishedContentWhere } from "@/lib/db-enums";
 import { prisma } from "@/lib/prisma";
@@ -46,7 +45,6 @@ export async function submitReview(
     return { error: "unauthenticated" };
   }
 
-  await ensureUserProfile(user);
   const userId = user.id;
 
   const rating = parseRating(formData.get("rating"));
