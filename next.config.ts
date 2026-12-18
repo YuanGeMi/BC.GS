@@ -56,6 +56,13 @@ function supabaseStorageHost(): string | null {
 const supabaseHost = supabaseStorageHost();
 
 const nextConfig: NextConfig = {
+  output: "standalone",
+  experimental: {
+    serverActions: {
+      allowedOrigins: ["bc.gs", "www.bc.gs"],
+      bodySizeLimit: "3mb",
+    },
+  },
   images: {
     remotePatterns: supabaseHost
       ? [
