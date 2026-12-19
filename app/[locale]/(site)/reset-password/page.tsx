@@ -3,10 +3,10 @@ import { getTranslations, setRequestLocale } from "next-intl/server";
 
 import { AuthFormShell } from "@/components/auth/auth-form-shell";
 import { ResetPasswordForm } from "@/components/auth/reset-password-form";
-import { getAuthUser } from "@/lib/auth/session";
 
 type Props = {
   params: Promise<{ locale: string }>;
+  searchParams: Promise<{ token?: string }>;
 };
 
 export const dynamic = "force-dynamic";
@@ -22,11 +22,12 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   };
 }
 
-export default async function ResetPasswordPage({ params }: Props) {
+export default async function ResetPasswordPage({ params, searchParams }: Props) {
   const { locale } = await params;
+  const query = await searchParams;
   setRequestLocale(locale);
   const t = await getTranslations("Auth.reset");
-  const user = await getAuthUser();
+  const token = typeof query.token === "string" ? query.token : "";
 
   return (
     <AuthFormShell
@@ -34,7 +35,7 @@ export default async function ResetPasswordPage({ params }: Props) {
       title={t("title")}
       description={t("description")}
     >
-      <ResetPasswordForm locale={locale} initialReady={Boolean(user)} />
+      <ResetPasswordForm locale={locale} token={token} />
     </AuthFormShell>
   );
 }

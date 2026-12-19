@@ -2,20 +2,22 @@
 
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
   useMemo,
   useState,
   type ReactNode,
 } from "react";
-import type { User } from "@supabase/supabase-js";
 
 import { usePathname } from "@/i18n/navigation";
-import { createClient } from "@/lib/supabase/client";
+
+export type SessionUser = {
+  email: string;
+  name: string;
+};
 
 type AuthSessionValue = {
-  user: User | null | undefined;
+  user: SessionUser | null | undefined;
 };
 
 const AuthSessionContext = createContext<AuthSessionValue>({
@@ -24,60 +26,51 @@ const AuthSessionContext = createContext<AuthSessionValue>({
 
 export function AuthSessionProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const [user, setUser] = useState<User | null | undefined>(undefined);
-
-  const syncFromCookies = useCallback(async () => {
-    const supabase = createClient();
-    const { data } = await supabase.auth.getUser();
-    setUser(data.user);
-  }, []);
-
-  useEffect(() => {
-    const supabase = createClient();
-    let cancelled = false;
-
-    void supabase.auth.getUser().then(({ data }) => {
-      if (!cancelled) setUser(data.user);
-    });
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!cancelled) setUser(session?.user ?? null);
-    });
-
-    return () => {
-      cancelled = true;
-      subscription.unsubscribe();
-    };
-  }, []);
+  const [user, setUser] = useState<SessionUser | null | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
-      const supabase = createClient();
-      const { data } = await supabase.auth.getUser();
-      if (!cancelled) setUser(data.user);
-    })();
 
-    return () => {
-      cancelled = true;
-    };
-  }, [pathname]);
+    async function load() {
+      try {
+        const response = await fetch("/api/auth/get-session", {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!response.ok) {
+          if (!cancelled) setUser(null);
+          return;
+        }
+        const data = (await response.json()) as {
+          user?: { email?: string; name?: string } | null;
+        } | null;
+        const next = data?.user;
+        if (!cancelled) {
+          setUser(
+            next?.email
+              ? { email: next.email, name: next.name ?? "" }
+              : null,
+          );
+        }
+      } catch {
+        if (!cancelled) setUser(null);
+      }
+    }
 
-  useEffect(() => {
+    void load();
+
     const onVisible = () => {
-      if (document.visibilityState === "visible") void syncFromCookies();
+      if (document.visibilityState === "visible") void load();
     };
-
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
 
     return () => {
+      cancelled = true;
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };
-  }, [syncFromCookies]);
+  }, [pathname]);
 
   const value = useMemo(() => ({ user }), [user]);
 

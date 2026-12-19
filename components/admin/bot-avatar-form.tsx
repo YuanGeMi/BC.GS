@@ -4,13 +4,8 @@ import { useTranslations } from "next-intl";
 import { useEffect, useState, useTransition } from "react";
 
 import { toast } from "@/components/admin/admin-toast";
-import {
-  applyBotAvatar,
-  prepareBotAvatarUpload,
-  type BotAvatarError,
-} from "@/lib/admin/bot-avatar";
-import { createClient } from "@/lib/supabase/client";
-import { TELEGRAM_MEDIA_BUCKET } from "@/lib/supabase/storage";
+import { postAdminMedia } from "@/lib/admin/post-media";
+import { type BotAvatarError } from "@/lib/admin/bot-avatar";
 import {
   BOT_AVATAR_MAX_BYTES,
   botAvatarDimensionsOk,
@@ -102,24 +97,14 @@ export function BotAvatarForm({
     if (!picked) return;
     const { blob } = picked;
     startTransition(async () => {
-      const prepared = await prepareBotAvatarUpload({ size: blob.size });
-      if (!prepared.ok) {
-        toast.error(errorMessage(prepared.error));
-        return;
-      }
-      const { error: storageError } = await createClient()
-        .storage.from(TELEGRAM_MEDIA_BUCKET)
-        .uploadToSignedUrl(prepared.path, prepared.token, blob, {
-          contentType: "image/jpeg",
-          cacheControl: "3600",
-        });
-      if (storageError) {
-        toast.error(t("errors.uploadFailed"));
-        return;
-      }
-      const result = await applyBotAvatar({ path: prepared.path });
+      const result = await postAdminMedia({
+        purpose: "avatar",
+        file: blob,
+      });
       if (!result.ok) {
-        toast.error(errorMessage(result.error, result.retryAfter));
+        toast.error(
+          errorMessage(result.error as BotAvatarError, result.retryAfter),
+        );
         return;
       }
       setCurrentUrl(result.url);
@@ -194,7 +179,6 @@ export function BotAvatarForm({
           </div>
           <p className="text-text/40 text-xs">{t("fileHelp")}</p>
           <p className="text-text/40 text-xs">{t("refreshNote")}</p>
-
         </div>
       )}
     </section>

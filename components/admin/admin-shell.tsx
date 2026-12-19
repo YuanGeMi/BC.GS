@@ -1,12 +1,10 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { useEffect, useRef } from "react";
 
 import { AdminToaster } from "@/components/admin/admin-toast";
 import { LocaleSwitcher } from "@/components/locale-switcher";
-import { alignSessionRoleClaim } from "@/lib/auth/align-role";
-import { logoutEverywhere } from "@/lib/auth/logout-everywhere";
+import { logoutEverywhere } from "@/lib/auth/actions";
 import { ADMIN_NAV } from "@/lib/admin/nav";
 import { Link, usePathname } from "@/i18n/navigation";
 import { cn } from "@/lib/utils";
@@ -28,14 +26,6 @@ export function AdminShell({
 }: AdminShellProps) {
   const pathname = usePathname();
   const t = useTranslations("Admin");
-  const aligned = useRef(false);
-
-  // Refresh session cookies once so JWT carries app_metadata.role (RSC cannot).
-  useEffect(() => {
-    if (aligned.current) return;
-    aligned.current = true;
-    void alignSessionRoleClaim().catch(() => {});
-  }, []);
 
   return (
     <div className="bg-background flex min-h-dvh min-w-0">

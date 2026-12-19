@@ -4,7 +4,7 @@ import { useTranslations } from "next-intl";
 
 import { InitialsAvatar } from "@/components/initials-avatar";
 import { Link } from "@/i18n/navigation";
-import { logoutEverywhere } from "@/lib/auth/logout-everywhere";
+import { logoutEverywhere } from "@/lib/auth/actions";
 
 type AccountControlsProps = {
   locale: string;

@@ -61,10 +61,3 @@ export function normalizeDisplayName(value: FormDataEntryValue | null) {
 export function isValidDisplayName(name: string) {
   return name.length >= 2 && name.length <= MAX_NAME_LENGTH;
 }
-
-export function displayNameFromAuthMetadata(
-  metadata: Record<string, unknown> | undefined,
-) {
-  const value = metadata?.display_name;
-  return typeof value === "string" ? normalizeDisplayName(value) : "";
-}

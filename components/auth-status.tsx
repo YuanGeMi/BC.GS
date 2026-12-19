@@ -1,14 +1,11 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import type { User } from "@supabase/supabase-js";
-
 import { AccountControls, SignOutIcon } from "@/components/account-menu";
 import { useAuthUser } from "@/components/auth/auth-session-provider";
 import { Link, usePathname } from "@/i18n/navigation";
-import { logoutEverywhere } from "@/lib/auth/logout-everywhere";
+import { logoutEverywhere } from "@/lib/auth/actions";
 import {
-  displayNameFromAuthMetadata,
   formatReviewDisplayName,
   publicReviewName,
   reviewInitials,
@@ -19,14 +16,13 @@ type HeaderUser = {
   initials: string;
 };
 
-function headerUserFromAuth(user: User | null | undefined): HeaderUser | null | undefined {
-  if (user === undefined) return undefined;
-  if (!user?.email) return null;
+function headerUserFromAuth(
+  user: { email: string; name: string } | null | undefined,
+): HeaderUser | null | undefined {
+  if (!user) return user;
+  if (!user.email) return null;
 
-  const fullName = publicReviewName(
-    displayNameFromAuthMetadata(user.user_metadata),
-    user.email,
-  );
+  const fullName = publicReviewName(user.name.trim() || null, user.email);
 
   return {
     name: formatReviewDisplayName(fullName),

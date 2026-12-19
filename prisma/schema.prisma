@@ -319,11 +319,15 @@ model CasinoCategoryNote {
 }
 
 model User {
-  id                  String       @id // auth.users.id
+  id                  String       @id // Imported rows keep auth.users.id
   email               String       @unique
-  displayName         String?
-  passwordHash        String?
+  displayName         String? // better-auth `name`
+  emailVerified       Boolean      @default(false)
+  image               String?
+  passwordHash        String? // Unused leftover. Credentials live on Account.password.
   role                UserRole     @default(user)
+  accounts            Account[]
+  sessions            Session[]
   reviews             UserReview[]
   casinosCreated      Casino[]     @relation("CasinoCreatedBy")
   casinosUpdated      Casino[]     @relation("CasinoUpdatedBy")
@@ -338,6 +342,52 @@ model User {
   complaintsModerated Complaint[]  @relation("ComplaintModeratedBy")
   createdAt           DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
+}
+
+/// Email/password credential (and any later provider) for a User.
+model Account {
+  id                    String    @id
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountId             String
+  providerId            String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([providerId, accountId])
+  @@index([userId])
+}
+
+model Session {
+  id        String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
 }
 
 model UserReview {

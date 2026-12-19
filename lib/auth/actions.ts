@@ -1,40 +1,37 @@
 "use server";
 
-import { cookies } from "next/headers";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
-import { mapSupabaseAuthError } from "@/lib/auth/errors";
-import {
-  emailCallbackUrl,
-  getRequestOrigin,
-} from "@/lib/auth/origin";
+import { auth } from "@/lib/auth/auth";
+import { mapAuthError, type AuthErrorCode } from "@/lib/auth/errors";
+import { getRequestOrigin } from "@/lib/auth/origin";
 import { safeRedirectPath } from "@/lib/auth/paths";
-import { ensureUserProfile } from "@/lib/auth/profile";
-import { syncAuthRoleClaim } from "@/lib/auth/role-claim";
-import {
-  RESET_LOCALE_COOKIE,
-  resetLocaleCookieOptions,
-} from "@/lib/auth/reset-locale-cookie";
 import {
   getPassword,
   isValidEmail,
   MIN_PASSWORD_LENGTH,
   normalizeEmail,
 } from "@/lib/auth/validation";
+import { prisma } from "@/lib/prisma";
 import {
   isValidDisplayName,
   normalizeDisplayName,
 } from "@/lib/reviews/display-name";
-import { UserRole } from "@/lib/db-enums";
-import { prisma } from "@/lib/prisma";
-import { createClient } from "@/lib/supabase/server";
 
 export type AuthFormState = {
-  error?: string;
+  error?: AuthErrorCode;
   checkEmail?: boolean;
   resetSent?: boolean;
   passwordUpdated?: boolean;
 };
+
+async function authHeaders(locale?: string) {
+  const next = new Headers(await headers());
+  if (locale) next.set("x-bcgs-locale", locale);
+  if (!next.get("origin")) next.set("origin", getRequestOrigin());
+  return next;
+}
 
 export async function signup(
   locale: string,
@@ -63,33 +60,30 @@ export async function signup(
     return { error: "passwordMismatch" };
   }
 
-  const origin = getRequestOrigin();
-  const emailRedirectTo = emailCallbackUrl(
-    origin,
-    safeRedirectPath(locale, next),
-  );
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      data: { display_name: displayName },
-      emailRedirectTo,
-    },
+  const taken = await prisma.user.findUnique({
+    where: { email },
+    select: { id: true },
   });
+  if (taken) return { error: "signupFailed" };
 
-  if (error) {
-    console.error("[signup] supabase.auth.signUp", error.message);
-    return { error: mapSupabaseAuthError(error) };
+  let signedIn = false;
+  try {
+    const result = await auth.api.signUpEmail({
+      body: {
+        email,
+        password,
+        name: displayName,
+        callbackURL: `${getRequestOrigin()}/${locale}/login`,
+      },
+      headers: await authHeaders(locale),
+    });
+    signedIn = Boolean(result.token);
+  } catch (error) {
+    console.error("[signup]", error);
+    return { error: mapAuthError(error) };
   }
 
-  if (data.session && data.user) {
-    try {
-      await ensureUserProfile(data.user, displayName);
-    } catch (profileError) {
-      console.error("[signup] ensureUserProfile", profileError);
-      throw profileError;
-    }
+  if (signedIn) {
     redirect(safeRedirectPath(locale, next));
   }
 
@@ -109,30 +103,13 @@ export async function login(
     return { error: "invalidCredentials" };
   }
 
-  const supabase = await createClient();
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email,
-    password,
-  });
-
-  if (error) {
-    return { error: mapSupabaseAuthError(error) };
-  }
-
-  if (data.user) {
-    await ensureUserProfile(data.user);
-    // Align Auth app_metadata.role with Prisma so Desk reads skip a DB round-trip.
-    const profile = await prisma.user.findUnique({
-      where: { id: data.user.id },
-      select: { role: true },
+  try {
+    await auth.api.signInEmail({
+      body: { email, password },
+      headers: await authHeaders(locale),
     });
-    const role = profile?.role ?? UserRole.user;
-    try {
-      await syncAuthRoleClaim(data.user.id, role);
-      await supabase.auth.refreshSession();
-    } catch (error) {
-      console.error("[login] syncAuthRoleClaim", error);
-    }
+  } catch (error) {
+    return { error: mapAuthError(error) };
   }
 
   redirect(safeRedirectPath(locale, next));
@@ -149,18 +126,16 @@ export async function resendConfirmation(
     return { error: "invalidEmail" };
   }
 
-  const origin = getRequestOrigin();
-  const supabase = await createClient();
-  const { error } = await supabase.auth.resend({
-    type: "signup",
-    email,
-    options: {
-      emailRedirectTo: emailCallbackUrl(origin, `/${locale}`),
-    },
-  });
-
-  if (error) {
-    return { error: mapSupabaseAuthError(error) };
+  try {
+    await auth.api.sendVerificationEmail({
+      body: {
+        email,
+        callbackURL: `${getRequestOrigin()}/${locale}/login`,
+      },
+      headers: await authHeaders(locale),
+    });
+  } catch (error) {
+    return { error: mapAuthError(error) };
   }
 
   return { checkEmail: true };
@@ -177,26 +152,36 @@ export async function requestPasswordReset(
     return { error: "invalidEmail" };
   }
 
-  const cookieStore = await cookies();
-  cookieStore.set(
-    RESET_LOCALE_COOKIE,
-    locale,
-    resetLocaleCookieOptions(),
-  );
-
-  const supabase = await createClient();
-  await supabase.auth.resetPasswordForEmail(email);
+  try {
+    await auth.api.requestPasswordReset({
+      body: {
+        email,
+        redirectTo: `${getRequestOrigin()}/${locale}/reset-password`,
+      },
+      headers: await authHeaders(locale),
+    });
+  } catch (error) {
+    const mapped = mapAuthError(error);
+    if (mapped === "rateLimited") return { error: mapped };
+    console.error("[requestPasswordReset]", error);
+    return { error: "generic" };
+  }
 
   return { resetSent: true };
 }
 
 export async function updatePassword(
   locale: string,
+  token: string,
   _state: AuthFormState,
   formData: FormData,
 ): Promise<AuthFormState> {
   const password = getPassword(formData.get("password"));
   const confirmPassword = getPassword(formData.get("confirmPassword"));
+
+  if (!token) {
+    return { error: "resetExpired" };
+  }
 
   if (password.length < MIN_PASSWORD_LENGTH) {
     return { error: "passwordTooShort" };
@@ -206,27 +191,28 @@ export async function updatePassword(
     return { error: "passwordMismatch" };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { error: "resetExpired" };
+  try {
+    await auth.api.resetPassword({
+      body: { newPassword: password, token },
+      headers: await authHeaders(locale),
+    });
+  } catch (error) {
+    return { error: mapAuthError(error) };
   }
 
-  const { error } = await supabase.auth.updateUser({ password });
-
-  if (error) {
-    return { error: mapSupabaseAuthError(error) };
-  }
-
-  await supabase.auth.signOut();
-  return { passwordUpdated: true };
+  redirect(`/${locale}/login?reset=ok`);
 }
 
 export async function logout(locale: string) {
-  const supabase = await createClient();
-  await supabase.auth.signOut();
+  try {
+    await auth.api.signOut({ headers: await authHeaders() });
+  } catch (error) {
+    console.error("[logout]", error);
+  }
   redirect(`/${locale}`);
+}
+
+/** Clears the httpOnly session cookie. One server sign-out covers this browser. */
+export async function logoutEverywhere(locale: string) {
+  await logout(locale);
 }

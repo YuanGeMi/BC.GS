@@ -1,0 +1,141 @@
+# Verify on the runner, then deploy main to the VPS over a forced SSH command.
+# PRs do not run this workflow. Deploy secrets live on the production environment.
+
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: check-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Tests without a database
+        # auth-db and media tests need the local Postgres. They are not run here.
+        run: npx tsx --test tests/password.test.ts
+
+      - name: Deploy script self-check
+        run: bash scripts/deploy-ci.sh --self-check
+
+  deploy:
+    name: deploy (SSH)
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - name: Prepare SSH key
+        id: ssh
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          KEYDIR="$(mktemp -d)"
+          echo "keydir=$KEYDIR" >>"$GITHUB_OUTPUT"
+          umask 077
+          [ -n "${DEPLOY_SSH_KEY:-}" ] || { echo "DEPLOY_SSH_KEY empty"; exit 1; }
+          [ -n "${DEPLOY_KNOWN_HOSTS:-}" ] || { echo "DEPLOY_KNOWN_HOSTS empty"; exit 1; }
+          printf '%s\n' "$DEPLOY_SSH_KEY" | while IFS= read -r line || [ -n "$line" ]; do
+            if [ -n "$line" ]; then echo "::add-mask::$line"; fi
+          done
+          echo "::add-mask::$DEPLOY_KNOWN_HOSTS"
+          printf '%s\n' "$DEPLOY_SSH_KEY" >"$KEYDIR/id_ed25519"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >"$KEYDIR/known_hosts"
+          chmod 600 "$KEYDIR/id_ed25519" "$KEYDIR/known_hosts"
+
+      - name: SSH deploy ${{ github.sha }}
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          set -euo pipefail
+          KEYDIR="${{ steps.ssh.outputs.keydir }}"
+          PORT="${DEPLOY_PORT:-22}"
+          LOG="$(mktemp)"
+          set +e
+          ssh -i "$KEYDIR/id_ed25519" \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$KEYDIR/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null \
+            -o HostKeyAlgorithms=ssh-ed25519 \
+            -o ServerAliveInterval=30 \
+            -p "$PORT" \
+            "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "deploy ${GITHUB_SHA}" 2>&1 | tee "$LOG"
+          RC=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "## Deploy result"
+            echo '```'
+            grep -E '^deploy_' "$LOG" || true
+            echo '```'
+            echo "exit=$RC"
+          } >>"$GITHUB_STEP_SUMMARY"
+          if [ "$RC" -ne 0 ]; then
+            RESULT="$(sed -n 's/^deploy_result=//p' "$LOG" | tail -1)"
+            case "$RESULT" in
+              failed_rolled_back) echo "::error::Deploy failed and the previous release was restored" ;;
+              failed_no_rollback) echo "::error::Deploy failed and the previous release could not be restored" ;;
+              failed_unchanged) echo "::error::Deploy failed before the switch (running container left in place)" ;;
+              *) echo "::error::Deploy failed (see the VPS log under /opt/bcgs/.deploy-state)" ;;
+            esac
+            exit "$RC"
+          fi
+
+      - name: Post-deploy public health (non-blocking until DNS)
+        if: success()
+        continue-on-error: true
+        env:
+          EXPECT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHORT="$(printf '%s' "$EXPECT_SHA" | cut -c1-12)"
+          BODY="$(curl -fsS --max-time 15 https://www.bc.gs/api/health || true)"
+          VER="$(printf '%s' "$BODY" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+          if [ "$VER" = "$SHORT" ]; then
+            echo "public health version=$VER"
+            exit 0
+          fi
+          echo "::warning::https://www.bc.gs/api/health version=${VER:-none} (want $SHORT). Non-blocking until DNS points at the VPS."
+          exit 1
+
+      - name: Scrub SSH key material
+        if: always()
+        run: |
+          KEYDIR="${{ steps.ssh.outputs.keydir }}"
+          if [ -n "$KEYDIR" ]; then rm -rf "$KEYDIR"; fi

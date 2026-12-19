@@ -3,17 +3,21 @@ services:
     build:
       context: .
       args:
-        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:?Set NEXT_PUBLIC_SUPABASE_URL in .env}
-        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:?Set NEXT_PUBLIC_SUPABASE_ANON_KEY in .env}
         NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:?Set NEXT_PUBLIC_SITE_URL in .env}
+        MEDIA_PUBLIC_BASE: ${MEDIA_PUBLIC_BASE:-https://www.bc.gs/media}
       secrets:
         - database_url
+        - better_auth_secret
     env_file: .env
+    environment:
+      MEDIA_DIR: /app/media
+      APP_VERSION: ${APP_VERSION:-}
     ports:
       - "127.0.0.1:3200:3000"
     restart: unless-stopped
     volumes:
       - next-cache:/app/.next/cache
+      - media:/app/media
     healthcheck:
       test:
         - CMD
@@ -28,6 +32,14 @@ services:
 secrets:
   database_url:
     environment: DATABASE_URL
+  better_auth_secret:
+    environment: BETTER_AUTH_SECRET
 
 volumes:
   next-cache:
+  media:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /var/lib/bcgs/media

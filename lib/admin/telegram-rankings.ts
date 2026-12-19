@@ -1,18 +1,20 @@
 "use server";
 
-import { randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
 
 import { routing, type Locale } from "@/i18n/routing";
 import { requireAdmin, requireVerifiedAdmin } from "@/lib/auth/require-admin";
-import { prisma } from "@/lib/prisma";
-import { TELEGRAM_RANKINGS_KEYS } from "@/lib/site";
-import { createServiceClient } from "@/lib/supabase/admin";
-import { getSupabasePublicEnv } from "@/lib/supabase/env";
 import {
   TELEGRAM_MEDIA_BUCKET,
   TELEGRAM_RANKINGS_MEDIA_FOLDER,
-} from "@/lib/supabase/storage";
+  listMediaNames,
+  mediaFileSize,
+  mediaPublicPrefix,
+  readMediaFile,
+  removeMediaFiles,
+} from "@/lib/media";
+import { prisma } from "@/lib/prisma";
+import { TELEGRAM_RANKINGS_KEYS } from "@/lib/site";
 import {
   isTelegramRankingsEmpty,
   parseStoredTelegramRankings,
@@ -24,7 +26,6 @@ import {
 } from "@/lib/telegram-rankings";
 import {
   TELEGRAM_WELCOME_MEDIA_MIME,
-  isTelegramWelcomeMediaMime,
   type TelegramWelcomeMediaType,
 } from "@/lib/telegram-welcome";
 
@@ -34,10 +35,6 @@ export type TelegramRankingsSaveResult =
 
 export type TelegramRankingsUploadError =
   "invalidLocale" | "invalidType" | "tooLarge" | "uploadFailed";
-
-export type PrepareTelegramRankingsMediaResult =
-  | { ok: true; path: string; token: string }
-  | { ok: false; error: TelegramRankingsUploadError };
 
 export type FinalizeTelegramRankingsMediaResult =
   | { ok: true; url: string; mediaType: TelegramWelcomeMediaType }
@@ -55,7 +52,9 @@ const MEDIA_EXTENSIONS = Object.values(TELEGRAM_WELCOME_MEDIA_MIME)
   .join("|");
 
 /** `<random>.<ext>`; a new name on every upload. */
-const MEDIA_FILE_NAME = new RegExp(`^[a-z0-9]{8,40}\\.(?:${MEDIA_EXTENSIONS})$`);
+const MEDIA_FILE_NAME = new RegExp(
+  `^[a-z0-9]{8,40}\\.(?:${MEDIA_EXTENSIONS})$`,
+);
 
 /** `rankings/<locale>`: each language has its own folder, so a save only ever cleans its own files. */
 function localeFolder(locale: Locale) {
@@ -63,8 +62,7 @@ function localeFolder(locale: Locale) {
 }
 
 function mediaPublicUrlPrefix(locale: Locale) {
-  const origin = new URL(getSupabasePublicEnv().url).origin;
-  return `${origin}/storage/v1/object/public/${TELEGRAM_MEDIA_BUCKET}/${localeFolder(locale)}/`;
+  return mediaPublicPrefix(TELEGRAM_MEDIA_BUCKET, localeFolder(locale));
 }
 
 function mediaFileNameFromUrl(locale: Locale, url: string): string | null {
@@ -91,9 +89,18 @@ export async function getTelegramRankingsSettings(): Promise<TelegramRankingsByL
   });
   const byKey = new Map(rows.map((row) => [row.key, row.value]));
   return {
-    en: parseStoredTelegramRankings(byKey.get(TELEGRAM_RANKINGS_KEYS.en), ownMediaUrlCheck("en")),
-    zh: parseStoredTelegramRankings(byKey.get(TELEGRAM_RANKINGS_KEYS.zh), ownMediaUrlCheck("zh")),
-    th: parseStoredTelegramRankings(byKey.get(TELEGRAM_RANKINGS_KEYS.th), ownMediaUrlCheck("th")),
+    en: parseStoredTelegramRankings(
+      byKey.get(TELEGRAM_RANKINGS_KEYS.en),
+      ownMediaUrlCheck("en"),
+    ),
+    zh: parseStoredTelegramRankings(
+      byKey.get(TELEGRAM_RANKINGS_KEYS.zh),
+      ownMediaUrlCheck("zh"),
+    ),
+    th: parseStoredTelegramRankings(
+      byKey.get(TELEGRAM_RANKINGS_KEYS.th),
+      ownMediaUrlCheck("th"),
+    ),
   };
 }
 
@@ -101,22 +108,21 @@ export async function getTelegramRankingsSettings(): Promise<TelegramRankingsByL
 async function removeUnusedMedia(locale: Locale, keepUrl: string | null) {
   const keep = keepUrl ? mediaFileNameFromUrl(locale, keepUrl) : null;
   const folder = localeFolder(locale);
-  const supabase = createServiceClient();
-  const { data, error } = await supabase.storage
-    .from(TELEGRAM_MEDIA_BUCKET)
-    .list(folder, { limit: 100 });
-  if (error) {
-    console.error("[telegramRankings.cleanup]", error.message);
+  let names: string[] = [];
+  try {
+    names = await listMediaNames(TELEGRAM_MEDIA_BUCKET, folder);
+  } catch (error) {
+    console.error("[telegramRankings.cleanup]", error);
     return;
   }
-  const stale = (data ?? [])
-    .map((row) => row.name)
+  const stale = names
     .filter((name) => MEDIA_FILE_NAME.test(name) && name !== keep)
     .map((name) => `${folder}/${name}`);
   if (!stale.length) return;
-  const removed = await supabase.storage.from(TELEGRAM_MEDIA_BUCKET).remove(stale);
-  if (removed.error) {
-    console.error("[telegramRankings.cleanup]", removed.error.message);
+  try {
+    await removeMediaFiles(TELEGRAM_MEDIA_BUCKET, stale);
+  } catch (error) {
+    console.error("[telegramRankings.cleanup]", error);
   }
 }
 
@@ -146,61 +152,19 @@ export async function updateTelegramRankings(
   return { ok: true, value: parsed.value };
 }
 
-/**
- * Step 1 of a media upload: check type and size, then hand the browser a one-time signed URL
- * so large files go straight to Storage instead of through the Server Action body limit.
- */
-export async function prepareTelegramRankingsMediaUpload(input: {
-  locale: unknown;
-  mime: unknown;
-  size: unknown;
-}): Promise<PrepareTelegramRankingsMediaResult> {
-  await requireVerifiedAdmin();
-  if (!isLocale(input.locale)) return { ok: false, error: "invalidLocale" };
-  if (typeof input.mime !== "string" || !isTelegramWelcomeMediaMime(input.mime)) {
-    return { ok: false, error: "invalidType" };
-  }
-  const spec = TELEGRAM_WELCOME_MEDIA_MIME[input.mime];
-  if (typeof input.size !== "number" || input.size < 1 || input.size > spec.maxBytes) {
-    return { ok: false, error: "tooLarge" };
-  }
-
-  const name = `${Date.now().toString(36)}${randomBytes(6).toString("hex")}.${spec.ext}`;
-  const path = `${localeFolder(input.locale)}/${name}`;
-  const supabase = createServiceClient();
-  const { data, error } = await supabase.storage
-    .from(TELEGRAM_MEDIA_BUCKET)
-    .createSignedUploadUrl(path);
-  if (error || !data) {
-    console.error("[prepareTelegramRankingsMediaUpload]", error?.message);
-    return { ok: false, error: "uploadFailed" };
-  }
-  return { ok: true, path, token: data.token };
-}
-
-const FILE_HEAD_TIMEOUT_MS = 5000;
-
-/** First bytes of the stored file, read through its public URL; null if they can't be read in time. */
-async function readFileHead(url: string): Promise<Uint8Array | null> {
+/** First bytes of the file on disk. */
+async function readFileHead(objectPath: string): Promise<Uint8Array | null> {
   try {
-    const response = await fetch(url, {
-      headers: { Range: "bytes=0-31" },
-      cache: "no-store",
-      signal: AbortSignal.timeout(FILE_HEAD_TIMEOUT_MS),
-    });
-    if (response.status !== 206 && response.status !== 200) return null;
-    // Next's patched fetch may tee the body, so it is read to the end rather than cancelled (cancelling one
-    // branch of a tee waits for the other). With the Range header that is only 32 bytes.
-    const body = new Uint8Array(await response.arrayBuffer());
-    return body.subarray(0, 32);
+    const bytes = await readMediaFile(TELEGRAM_MEDIA_BUCKET, objectPath);
+    return bytes.subarray(0, 32);
   } catch {
     return null;
   }
 }
 
 /**
- * Step 2: confirm what landed in Storage matches the limits and that its content really is the
- * declared type (checked from the file's first bytes), then return its public URL and media type.
+ * Confirm the file on disk matches the limits and that its first bytes are the
+ * declared type, then return its public URL.
  */
 export async function finalizeTelegramRankingsMediaUpload(input: {
   locale: unknown;
@@ -210,42 +174,52 @@ export async function finalizeTelegramRankingsMediaUpload(input: {
   if (!isLocale(input.locale)) return { ok: false, error: "invalidLocale" };
   const folder = localeFolder(input.locale);
   const path = typeof input.path === "string" ? input.path : "";
-  const name = path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : "";
+  const name = path.startsWith(`${folder}/`)
+    ? path.slice(folder.length + 1)
+    : "";
   if (!MEDIA_FILE_NAME.test(name)) {
     return { ok: false, error: "uploadFailed" };
   }
 
-  const supabase = createServiceClient();
-  const bucket = supabase.storage.from(TELEGRAM_MEDIA_BUCKET);
-  const { data, error } = await bucket.list(folder, { search: name, limit: 10 });
-  const object = data?.find((row) => row.name === name);
-  if (error || !object) {
-    console.error("[finalizeTelegramRankingsMediaUpload]", error?.message ?? "missing object");
+  let size = 0;
+  try {
+    size = await mediaFileSize(TELEGRAM_MEDIA_BUCKET, path);
+  } catch (error) {
+    console.error("[finalizeTelegramRankingsMediaUpload]", error);
     return { ok: false, error: "uploadFailed" };
   }
 
-  const mime = String(object.metadata?.mimetype ?? "");
-  const size = Number(object.metadata?.size ?? 0);
   const ext = name.slice(name.lastIndexOf(".") + 1);
-  const spec = isTelegramWelcomeMediaMime(mime) ? TELEGRAM_WELCOME_MEDIA_MIME[mime] : null;
-  let problem: TelegramRankingsUploadError | null =
-    !spec || spec.ext !== ext
-      ? "invalidType"
-      : size < 1 || size > spec.maxBytes
-        ? "tooLarge"
-        : null;
+  const entry = Object.entries(TELEGRAM_WELCOME_MEDIA_MIME).find(
+    ([, item]) => item.ext === ext,
+  );
+  const spec = entry?.[1] ?? null;
+  const mime = entry?.[0] ?? "";
+  let problem: TelegramRankingsUploadError | null = !spec
+    ? "invalidType"
+    : size < 1 || size > spec.maxBytes
+      ? "tooLarge"
+      : null;
 
-  const url = `${mediaPublicUrlPrefix(input.locale)}${name}`;
   if (!problem) {
-    const head = await readFileHead(url);
-    // Unreadable in time: the stored type, size and extension checks above still apply, as for the welcome media.
-    if (!head) console.warn("[finalizeTelegramRankingsMediaUpload]", "content check skipped: file not readable in time");
-    else if (sniffTelegramMediaMime(head) !== mime) problem = "invalidType";
+    const head = await readFileHead(path);
+    if (!head) {
+      console.warn(
+        "[finalizeTelegramRankingsMediaUpload]",
+        "content check skipped: file not readable",
+      );
+    } else if (sniffTelegramMediaMime(head) !== mime) {
+      problem = "invalidType";
+    }
   }
   if (problem || !spec) {
-    await bucket.remove([path]);
+    await removeMediaFiles(TELEGRAM_MEDIA_BUCKET, [path]);
     return { ok: false, error: problem ?? "invalidType" };
   }
 
-  return { ok: true, url, mediaType: spec.type };
+  return {
+    ok: true,
+    url: `${mediaPublicUrlPrefix(input.locale)}${name}`,
+    mediaType: spec.type,
+  };
 }

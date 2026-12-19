@@ -6,10 +6,17 @@ import { resolve } from "node:path";
 const LOCAL_ENV_KEYS = [
   "DATABASE_URL",
   "DIRECT_URL",
-  "NEXT_PUBLIC_SUPABASE_URL",
-  "NEXT_PUBLIC_SUPABASE_ANON_KEY",
-  "SUPABASE_SERVICE_ROLE_KEY",
+  "MEDIA_DIR",
+  "MEDIA_PUBLIC_BASE",
   "NEXT_PUBLIC_SITE_URL",
+  "BETTER_AUTH_SECRET",
+  "SMTP_HOST",
+  "SMTP_PORT",
+  "SMTP_SECURE",
+  "SMTP_REGISTER_USER",
+  "SMTP_REGISTER_PASSWORD",
+  "SMTP_RECOVERY_USER",
+  "SMTP_RECOVERY_PASSWORD",
 ] as const;
 
 function unquoteEnvValue(value: string): string {
@@ -43,17 +50,30 @@ function preferLocalEnvInDevelopment() {
 
 preferLocalEnvInDevelopment();
 
-function supabaseStorageHost(): string | null {
-  const raw = process.env.NEXT_PUBLIC_SUPABASE_URL;
+function mediaImagePattern(): {
+  protocol: "http" | "https";
+  hostname: string;
+  pathname: string;
+} | null {
+  const raw = process.env.MEDIA_PUBLIC_BASE || process.env.NEXT_PUBLIC_SITE_URL;
   if (!raw) return null;
   try {
-    return new URL(raw).hostname;
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    const pathname = process.env.MEDIA_PUBLIC_BASE
+      ? `${url.pathname.replace(/\/$/, "")}/**`
+      : "/media/**";
+    return {
+      protocol: url.protocol.slice(0, -1) as "http" | "https",
+      hostname: url.hostname,
+      pathname,
+    };
   } catch {
     return null;
   }
 }
 
-const supabaseHost = supabaseStorageHost();
+const mediaImage = mediaImagePattern();
 
 const nextConfig: NextConfig = {
   output: "standalone",
@@ -62,17 +82,11 @@ const nextConfig: NextConfig = {
       allowedOrigins: ["bc.gs", "www.bc.gs"],
       bodySizeLimit: "3mb",
     },
+    // Proxy buffers request bodies. Welcome and rankings uploads are up to 20 MiB.
+    proxyClientMaxBodySize: "21mb",
   },
   images: {
-    remotePatterns: supabaseHost
-      ? [
-          {
-            protocol: "https",
-            hostname: supabaseHost,
-            pathname: "/storage/v1/object/public/**",
-          },
-        ]
-      : [],
+    remotePatterns: mediaImage ? [mediaImage] : [],
   },
 };
 

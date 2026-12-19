@@ -1,106 +1,28 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState } from "react";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/button";
-import { Link, useRouter } from "@/i18n/navigation";
+import { Link } from "@/i18n/navigation";
 import { updatePassword, type AuthFormState } from "@/lib/auth/actions";
 import { authInputClassName } from "@/lib/auth/input-class";
-import { PASSWORD_RECOVERY_FLAG } from "@/lib/auth/recovery-flag";
-import { createClient } from "@/lib/supabase/client";
 
 type ResetPasswordFormProps = {
   locale: string;
-  initialReady?: boolean;
+  token: string;
 };
 
 const initialState: AuthFormState = {};
 
-export function ResetPasswordForm({
-  locale,
-  initialReady = false,
-}: ResetPasswordFormProps) {
+export function ResetPasswordForm({ locale, token }: ResetPasswordFormProps) {
   const t = useTranslations("Auth");
-  const router = useRouter();
-  const [ready, setReady] = useState(initialReady);
-  const [expired, setExpired] = useState(false);
   const [state, formAction, pending] = useActionState(
-    updatePassword.bind(null, locale),
+    updatePassword.bind(null, locale, token),
     initialState,
   );
 
-  useEffect(() => {
-    if (initialReady) {
-      sessionStorage.setItem(PASSWORD_RECOVERY_FLAG, "1");
-    }
-  }, [initialReady]);
-
-  useEffect(() => {
-    if (!state.passwordUpdated) return;
-
-    let cancelled = false;
-
-    void (async () => {
-      const supabase = createClient();
-      await supabase.auth.signOut();
-      if (!cancelled) {
-        router.replace("/login?reset=ok");
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [state.passwordUpdated, router]);
-
-  useEffect(() => {
-    if (initialReady) return;
-
-    const supabase = createClient();
-    let cancelled = false;
-    let timeout: number | undefined;
-
-    const markReady = () => {
-      if (cancelled) return;
-      window.clearTimeout(timeout);
-      sessionStorage.setItem(PASSWORD_RECOVERY_FLAG, "1");
-      setReady(true);
-    };
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      if (session && event !== "SIGNED_OUT") markReady();
-    });
-
-    void supabase.auth.getUser().then(({ data }) => {
-      if (data.user) {
-        markReady();
-        return;
-      }
-
-      timeout = window.setTimeout(() => {
-        if (!cancelled) setExpired(true);
-      }, 1500);
-    });
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timeout);
-      subscription.unsubscribe();
-    };
-  }, [initialReady]);
-
-  if (!ready && !expired) {
-    return (
-      <p className="text-text/55 text-sm" role="status">
-        {t("reset.checking")}
-      </p>
-    );
-  }
-
-  if (expired && !ready) {
+  if (!token) {
     return (
       <p className="text-text/55 text-sm">
         <Link
